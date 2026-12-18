@@ -214,17 +214,24 @@ const esc = s => s.replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'
 const expandApp = app => app.split(";").map(seg => { seg = seg.trim();
   const m = /^(McDonnell Douglas|Airbus Helicopters|de Havilland Canada|Hawker Siddeley|[A-Za-z-]+)\s+(.*)$/.exec(seg);
   return m ? m[2].split(/,\s*/).map(x => m[1] + " " + x).join(" | ") : seg; }).join(" | ").toUpperCase();
-const rows = DATA.map(([pn, d, m, a, ap]) => ({pn, d, m, a, ap: ap || "", ch: chapter(a), npn: norm(pn),
+const toRows = data => data.map(([pn, d, m, a, ap]) => ({pn, d, m, a, ap: ap || "", ch: chapter(a), npn: norm(pn),
   txt: (pn+" "+d+" "+m+" "+a).toUpperCase(), atx: expandApp(ap || ""), natx: norm(expandApp(ap || ""))}));
+let rows = toRows(DATA);
 let MODE = "part";
 
 // stats + filters
-const mfs = [...new Set(rows.map(r => r.m))].sort();
-const chs = [...new Set(rows.map(r => r.ch).filter(Boolean))].sort();
-$("#sMf").textContent = mfs.length.toLocaleString("en-US");
-$("#sAta").textContent = chs.length;
-mfs.forEach(m => $("#fMf").add(new Option(m, m)));
-chs.forEach(c => $("#fAta").add(new Option("ATA " + c, c)));
+function buildFilters() {
+  const mfs = [...new Set(rows.map(r => r.m))].sort();
+  const chs = [...new Set(rows.map(r => r.ch).filter(Boolean))].sort();
+  $("#sMf").textContent = mfs.length.toLocaleString("en-US");
+  $("#sAta").textContent = chs.length;
+  const keepM = $("#fMf").value, keepA = $("#fAta").value;
+  $("#fMf").length = 1; $("#fAta").length = 1;
+  mfs.forEach(m => $("#fMf").add(new Option(m, m)));
+  chs.forEach(c => $("#fAta").add(new Option("ATA " + c, c)));
+  $("#fMf").value = keepM; $("#fAta").value = keepA;
+}
+buildFilters();
 
 const PAGE = 60;
 let shown = PAGE, current = [];
@@ -330,6 +337,37 @@ document.addEventListener("keydown", e => { if (e.key === "/" && document.active
 let p; try { p = new URLSearchParams(location.search); } catch (e) { p = new URLSearchParams(); }
 $("#q").value = p.get("q") || ""; $("#fMf").value = p.get("mf") || ""; $("#fAta").value = p.get("ata") || "";
 if (p.get("by") === "app") setMode("app", true); else search();
+// live data: if capabilities.xlsx sits next to this page, it replaces the built-in list.
+// Columns are found by their headers: PART NUMBER, DESCRIPTION, MANUFACTURER, ATA, APPLICATION.
+(async () => {
+  try {
+    const res = await fetch("capabilities.xlsx", {cache: "no-cache"});
+    if (!res.ok) return;
+    const buf = await res.arrayBuffer();
+    if (!window.XLSX) await new Promise((ok, ko) => { const sc = document.createElement("script");
+      sc.src = "https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"; sc.onload = ok; sc.onerror = ko; document.head.appendChild(sc); });
+    const wb = XLSX.read(buf, {type: "array"});
+    const want = {pn: /^(PART\s*(NUMBER|NO\.?)|P\/?N)$/, d: /^DESC/, m: /^(MANUFACTURER|MFR|MAKER|OEM)/, a: /^ATA/, ap: /^(APPLICATION|AIRCRAFT)/};
+    for (const name of wb.SheetNames) {
+      const grid = XLSX.utils.sheet_to_json(wb.Sheets[name], {header: 1, raw: false, defval: ""});
+      const h = grid.findIndex(r => r.some(c => want.pn.test(String(c).trim().toUpperCase())) && r.some(c => want.d.test(String(c).trim().toUpperCase())));
+      if (h < 0) continue;
+      const head = grid[h].map(c => String(c).trim().toUpperCase()), col = {};
+      for (const k in want) col[k] = head.findIndex(c => want[k].test(c));
+      const seen = new Set(), data = [];
+      for (const r of grid.slice(h + 1)) {
+        const v = k => col[k] < 0 ? "" : String(r[col[k]] ?? "").trim();
+        const row = [v("pn"), v("d"), v("m"), v("a"), v("ap")];
+        if (!row[0]) continue;
+        const key = row.join("\u0001"); if (seen.has(key)) continue; seen.add(key); data.push(row);
+      }
+      if (data.length < 10) continue;   // safety: never blank the site because of a bad upload
+      rows = toRows(data); buildFilters(); search();
+      document.documentElement.dataset.source = "xlsx:" + data.length;
+      return;
+    }
+  } catch (e) { console.warn("capabilities.xlsx not used:", e); }
+})();
 // alternate the two transparent part animations with a crossfade
 (() => { const a = document.querySelectorAll(".hero .anim"); if (a.length < 2) return; let k = 0;
   setInterval(() => { a[k].classList.remove("on"); k = (k + 1) % a.length; const img = a[k]; img.src = img.src; img.classList.add("on"); }, 10000); })();
